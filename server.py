@@ -26,10 +26,14 @@ API_KEY = os.getenv("WEEX_API_KEY", "")
 SECRET = os.getenv("WEEX_SECRET_KEY", "")
 PASSPHRASE = os.getenv("WEEX_PASSPHRASE", "")
 TOKEN = os.getenv("DASHBOARD_TOKEN", "")
-FORCE_IPV4 = os.getenv("WEEX_FORCE_IPV4", "1") != "0"
+FORCE_IPV4 = os.getenv("WEEX_FORCE_IPV4", "0") == "1"  # off by default, like the bot
 
-ASSETS_PATH = "/capi/v2/account/assets"
-POSITIONS_PATH = "/capi/v2/account/position/allPosition"
+# Same v3 endpoints the trading bot uses. WEEX_MODE=demo switches to the simulated account.
+DEMO = os.getenv("WEEX_MODE", "live").lower() == "demo"
+ASSETS_PATH = "/capi/v3/sim/balance" if DEMO else "/capi/v3/account/balance"
+POSITIONS_PATH = (
+    "/capi/v3/sim/position/allPosition" if DEMO else "/capi/v3/account/position/allPosition"
+)
 
 STATIC_DIR = Path(__file__).parent / "static"
 app = FastAPI(title="Weex Dashboard", docs_url=None, redoc_url=None)
@@ -71,7 +75,7 @@ async def weex_get(path: str, query: str = ""):
         "Content-Type": "application/json",
         "locale": "en-US",
     }
-    # Weex rejects IPv6 from some servers (503 from CloudFront), so force IPv4 by default.
+    # Optional: force IPv4 (WEEX_FORCE_IPV4=1).
     transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0") if FORCE_IPV4 else None
     async with httpx.AsyncClient(timeout=15, transport=transport) as client:
         r = await client.get(f"{BASE_URL}{path}{q}", headers=headers)
@@ -102,37 +106,42 @@ def _as_list(payload):
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
-        for k in ("data", "list", "positions", "assets"):
-            if isinstance(payload.get(k), list):
-                return payload[k]
+        for k in ("data", "list", "positions", "assets", "balances", "rows"):
+            v = payload.get(k)
+            if isinstance(v, list):
+                return v
+            if isinstance(v, dict):
+                inner = _as_list(v)
+                return inner if inner else [v]
+        return [payload]
     return []
 
 
 def parse_balance(payload) -> dict:
     rows = _as_list(payload)
-    usdt = next((r for r in rows if _txt(r, "coinName", "coin", "currency").upper() == "USDT"), None)
+    usdt = next((r for r in rows if _txt(r, "coinName", "coin", "currency", "asset").upper() == "USDT"), None)
     if usdt is None and rows:
         usdt = rows[0]
     usdt = usdt or {}
     return {
-        "coin": _txt(usdt, "coinName", "coin", "currency", default="USDT"),
-        "equity": _num(usdt, "equity", "balance", "total"),
-        "available": _num(usdt, "available", "availableBalance"),
-        "frozen": _num(usdt, "frozen", "locked"),
-        "unrealized_pnl": _num(usdt, "unrealizePnl", "unrealizedPnl", "unrealised_pnl"),
+        "coin": _txt(usdt, "coinName", "coin", "currency", "asset", default="USDT"),
+        "equity": _num(usdt, "equity", "totalEquity", "walletBalance", "balance", "total"),
+        "available": _num(usdt, "available", "availableBalance", "availableMargin"),
+        "frozen": _num(usdt, "frozen", "locked", "frozenBalance"),
+        "unrealized_pnl": _num(usdt, "unrealizePnl", "unrealizedPnl", "unrealised_pnl", "upl"),
     }
 
 
 def parse_positions(payload) -> list[dict]:
     out = []
     for p in _as_list(payload):
-        size = _num(p, "size", "holdAmount", "total", "position")
+        size = _num(p, "size", "holdAmount", "total", "position", "positionAmt", "quantity")
         if size == 0:
             continue
-        pnl = _num(p, "unrealizePnl", "unrealizedPnl", "unrealised_pnl")
-        margin = _num(p, "margin_size", "marginSize", "margin", "initialMargin")
+        pnl = _num(p, "unrealizePnl", "unrealizedPnl", "unrealised_pnl", "upl")
+        margin = _num(p, "margin_size", "marginSize", "margin", "initialMargin", "isolatedMargin", "positionMargin")
         lev = _num(p, "leverage", default=0.0)
-        notional = _num(p, "open_value", "openValue", "notional")
+        notional = _num(p, "open_value", "openValue", "notional", "positionValue")
         if margin <= 0 and notional > 0 and lev > 0:
             margin = notional / lev
         pnl_pct = (pnl / margin * 100.0) if margin > 0 else 0.0
@@ -142,7 +151,7 @@ def parse_positions(payload) -> list[dict]:
                 "side": _txt(p, "side", "holdSide", "positionSide").upper(),
                 "size": size,
                 "leverage": lev,
-                "entry_price": _num(p, "avg_cost", "avgPrice", "openPrice", "entryPrice"),
+                "entry_price": _num(p, "avg_cost", "avgPrice", "openPrice", "entryPrice", "avgEntryPrice"),
                 "margin": margin,
                 "pnl": pnl,
                 "pnl_pct": round(pnl_pct, 2),
