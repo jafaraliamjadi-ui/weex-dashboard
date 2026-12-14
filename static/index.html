@@ -97,7 +97,10 @@ async function load(){
     if(!r.ok){ throw new Error((await r.json()).detail || r.status); }
     render(await r.json());
   } catch(e){
-    $('updated').textContent = 'خطا: ' + e.message;
+    const msg = 'خطا در اتصال: ' + e.message;
+    $('updated').textContent = msg;
+    // If nothing is on screen yet, show the form with the error instead of a blank page.
+    if($('app').style.display === 'none' || $('app').style.display === ''){ showLogin(msg + ' (آدرس سرور و VPN را بررسی کنید)'); }
   }
 }
 
