@@ -26,6 +26,7 @@ API_KEY = os.getenv("WEEX_API_KEY", "")
 SECRET = os.getenv("WEEX_SECRET_KEY", "")
 PASSPHRASE = os.getenv("WEEX_PASSPHRASE", "")
 TOKEN = os.getenv("DASHBOARD_TOKEN", "")
+FORCE_IPV4 = os.getenv("WEEX_FORCE_IPV4", "1") != "0"
 
 ASSETS_PATH = "/capi/v2/account/assets"
 POSITIONS_PATH = "/capi/v2/account/position/allPosition"
@@ -70,7 +71,9 @@ async def weex_get(path: str, query: str = ""):
         "Content-Type": "application/json",
         "locale": "en-US",
     }
-    async with httpx.AsyncClient(timeout=15) as client:
+    # Weex rejects IPv6 from some servers (503 from CloudFront), so force IPv4 by default.
+    transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0") if FORCE_IPV4 else None
+    async with httpx.AsyncClient(timeout=15, transport=transport) as client:
         r = await client.get(f"{BASE_URL}{path}{q}", headers=headers)
     if r.status_code != 200:
         raise HTTPException(status_code=502, detail=f"Weex HTTP {r.status_code}: {r.text[:200]}")
