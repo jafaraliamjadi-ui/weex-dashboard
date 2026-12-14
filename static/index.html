@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1419">
+<link rel="manifest" href="manifest.json">
+<title>داشبورد Weex</title>
+<style>
+  :root { --bg:#0f1419; --card:#1a212b; --text:#e8edf2; --muted:#8a97a6; --up:#2ebd85; --down:#f6465d; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,Tahoma,sans-serif;
+         padding:16px; padding-bottom:max(16px, env(safe-area-inset-bottom)); }
+  h1 { font-size:18px; margin:0 0 12px; display:flex; justify-content:space-between; align-items:center; }
+  .card { background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .label { color:var(--muted); font-size:12px; }
+  .big { font-size:22px; font-weight:700; margin-top:4px; direction:ltr; text-align:right; }
+  .up { color:var(--up); } .down { color:var(--down); }
+  .pos-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+  .sym { font-weight:700; direction:ltr; }
+  .tag { font-size:11px; padding:2px 8px; border-radius:20px; margin-inline-start:6px; }
+  .tag.long { background:rgba(46,189,133,.18); color:var(--up); }
+  .tag.short { background:rgba(246,70,93,.18); color:var(--down); }
+  .row { display:flex; justify-content:space-between; font-size:13px; padding:3px 0; }
+  .row span:last-child { direction:ltr; }
+  button { background:#2a3441; color:var(--text); border:0; border-radius:10px; padding:8px 14px; font-size:14px; }
+  input { width:100%; padding:12px; border-radius:10px; border:1px solid #2a3441; background:#0f1419; color:var(--text); font-size:16px; direction:ltr; }
+  .muted { color:var(--muted); font-size:12px; text-align:center; margin-top:8px; }
+  #login { display:none; }
+  .err { color:var(--down); font-size:13px; margin-top:8px; }
+</style>
+</head>
+<body>
+
+<div id="login" class="card">
+  <h1>ورود</h1>
+  <div id="serverBox" style="display:none;margin-bottom:12px">
+    <p class="label">آدرس سرور (مثلاً https://yourdomain.com)</p>
+    <input id="serverInput" type="url" placeholder="https://yourdomain.com" autocomplete="off">
+  </div>
+  <p class="label">توکن داشبورد را وارد کنید (همان DASHBOARD_TOKEN در فایل .env سرور)</p>
+  <input id="tokenInput" type="password" placeholder="token" autocomplete="off">
+  <div style="margin-top:10px"><button id="saveBtn">ذخیره و ورود</button></div>
+  <div id="loginErr" class="err"></div>
+</div>
+
+<div id="app" style="display:none">
+  <h1><span>داشبورد فیوچرز</span><button id="refreshBtn">بروزرسانی</button></h1>
+
+  <div class="grid">
+    <div class="card"><div class="label">موجودی کل (Equity)</div><div id="equity" class="big">-</div></div>
+    <div class="card"><div class="label">قابل استفاده</div><div id="available" class="big">-</div></div>
+    <div class="card"><div class="label">سود/زیان باز</div><div id="pnl" class="big">-</div></div>
+    <div class="card"><div class="label">درصد سود/زیان کل</div><div id="pnlPct" class="big">-</div></div>
+  </div>
+
+  <h1 style="margin-top:8px"><span>معاملات باز</span><span id="count" class="label"></span></h1>
+  <div id="positions"></div>
+  <div id="empty" class="muted" style="display:none">معامله‌ی بازی وجود ندارد</div>
+  <div id="updated" class="muted"></div>
+  <div style="text-align:center;margin-top:12px"><button id="logoutBtn">خروج</button></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = (n, d=2) => Number(n).toLocaleString('en-US', {minimumFractionDigits:d, maximumFractionDigits:d});
+const sign = n => (n > 0 ? '+' : '') + fmt(n);
+const cls = n => n > 0 ? 'up' : (n < 0 ? 'down' : '');
+let timer = null;
+
+function getToken(){ try { return localStorage.getItem('tok') || ''; } catch(e){ return ''; } }
+function setToken(t){ try { localStorage.setItem('tok', t); } catch(e){} }
+function clearToken(){ try { localStorage.removeItem('tok'); } catch(e){} }
+
+const IS_APP = location.protocol === 'file:';
+function getServer(){
+  if(!IS_APP) return '';
+  try { return (localStorage.getItem('srv') || '').replace(/\/+$/, ''); } catch(e){ return ''; }
+}
+function setServer(s){ try { localStorage.setItem('srv', s.trim()); } catch(e){} }
+
+function showLogin(msg){
+  $('serverBox').style.display = IS_APP ? 'block' : 'none';
+  if(IS_APP) $('serverInput').value = getServer();
+  $('app').style.display='none'; $('login').style.display='block';
+  $('loginErr').textContent = msg || '';
+  clearInterval(timer);
+}
+
+async function load(){
+  const tok = getToken();
+  if(!tok || (IS_APP && !getServer())){ showLogin(); return; }
+  try {
+    const r = await fetch(getServer() + '/api/summary', {headers:{Authorization:'Bearer '+tok}});
+    if(r.status === 401){ clearToken(); showLogin('توکن اشتباه است'); return; }
+    if(!r.ok){ throw new Error((await r.json()).detail || r.status); }
+    render(await r.json());
+  } catch(e){
+    $('updated').textContent = 'خطا: ' + e.message;
+  }
+}
+
+function render(d){
+  $('login').style.display='none'; $('app').style.display='block';
+  const b = d.balance, t = d.totals;
+  $('equity').textContent = fmt(b.equity) + ' ' + b.coin;
+  $('available').textContent = fmt(b.available);
+  $('pnl').textContent = sign(t.pnl); $('pnl').className = 'big ' + cls(t.pnl);
+  $('pnlPct').textContent = sign(t.pnl_pct) + '%'; $('pnlPct').className = 'big ' + cls(t.pnl_pct);
+  $('count').textContent = t.open_count + ' مورد';
+
+  const box = $('positions'); box.innerHTML = '';
+  $('empty').style.display = d.positions.length ? 'none' : 'block';
+  for(const p of d.positions){
+    const side = p.side.includes('SHORT') ? 'short' : 'long';
+    const el = document.createElement('div'); el.className = 'card';
+    el.innerHTML = `
+      <div class="pos-head">
+        <div><span class="sym">${p.symbol}</span><span class="tag ${side}">${side === 'long' ? 'Long' : 'Short'} ${p.leverage ? p.leverage + 'x' : ''}</span></div>
+        <div class="${cls(p.pnl_pct)}" style="font-weight:700;direction:ltr">${sign(p.pnl_pct)}%</div>
+      </div>
+      <div class="row"><span class="label">سود/زیان</span><span class="${cls(p.pnl)}">${sign(p.pnl)}</span></div>
+      <div class="row"><span class="label">حجم</span><span>${fmt(p.size, 4)}</span></div>
+      <div class="row"><span class="label">قیمت ورود</span><span>${fmt(p.entry_price, 4)}</span></div>
+      <div class="row"><span class="label">مارجین</span><span>${fmt(p.margin)}</span></div>`;
+    box.appendChild(el);
+  }
+  $('updated').textContent = 'آخرین بروزرسانی: ' + new Date(d.updated_at*1000).toLocaleTimeString('fa-IR');
+  clearInterval(timer); timer = setInterval(load, 10000);
+}
+
+$('saveBtn').onclick = () => {
+  const v = $('tokenInput').value.trim();
+  if(IS_APP){
+    const s = $('serverInput').value.trim();
+    if(!/^https?:\/\//.test(s)){ $('loginErr').textContent = 'آدرس سرور باید با http:// یا https:// شروع شود'; return; }
+    setServer(s);
+  }
+  if(v){ setToken(v); load(); }
+};
+$('refreshBtn').onclick = load;
+$('logoutBtn').onclick = () => { clearToken(); showLogin(); };
+document.addEventListener('visibilitychange', () => { if(!document.hidden && getToken()) load(); });
+if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
+load();
+</script>
+</body>
+</html>
